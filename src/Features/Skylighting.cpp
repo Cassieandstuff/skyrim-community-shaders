@@ -72,6 +72,14 @@ void Skylighting::SetupResources()
 		texOcclusion = new Texture2D(texDesc, "Skylighting::Occlusion");
 		texOcclusion->CreateSRV(srvDesc);
 		texOcclusion->CreateDSV(dsvDesc);
+
+		// Clean (zero-jitter) top-down depth target for SceneHeight/snow.  Same
+		// desc as texOcclusion so the engine's precip RenderMask can render into it
+		// identically; the only difference is the projection we force (straight
+		// down) when we render into it.
+		texSceneDepth = new Texture2D(texDesc, "Skylighting::SceneDepth");
+		texSceneDepth->CreateSRV(srvDesc);
+		texSceneDepth->CreateDSV(dsvDesc);
 	}
 
 	{
@@ -624,8 +632,101 @@ void Skylighting::RenderOcclusion()
 
 				state->EndPerfEvent();
 			}
+
+			// Keystone for SceneHeight/snow: a second, CLEAN (zero-jitter) top-down
+			// depth render into texSceneDepth, fired only when a refresh was queued
+			// (SceneHeight queues on cell change).  Runs here where the engine's
+			// precip-render machinery is warm; the method restores all state itself.
+			if (sceneDepthRefreshQueued) {
+				RenderSceneDepthClean();
+				sceneDepthRefreshQueued = false;
+			}
 		}
 	}
+}
+
+// =============================================================================
+// RenderSceneDepthClean
+//   Self-contained mirror of RenderOcclusion's "Skylighting Mask" block, but with
+//   the projection forced straight down (vPoint = 0 → direction (0,0,-1) → no
+//   off-nadir jitter) and rendering into our own `texSceneDepth`.  The resulting
+//   `SceneDepthTransform` is an axis-aligned orthographic matrix, so consumers can
+//   inverse-project it debuggably (no jitter terms, no TAA noise).  Kept separate
+//   from RenderOcclusion so the working occlusion render is untouched; can be
+//   unified with a shared helper once validated.
+// =============================================================================
+void Skylighting::RenderSceneDepthClean()
+{
+	ZoneScopedN("Skylighting - Clean Scene Depth");
+	auto renderer = globals::game::renderer;
+	auto sky = globals::game::sky;
+	auto state = globals::state;
+
+	if (!sky || !texSceneDepth)
+		return;
+	auto precip = sky->precip;
+	if (!precip)
+		return;
+
+	state->BeginPerfEvent("Snow Scene Depth");
+
+	// Redirect the engine's precipitation-occlusion depth target to ours.
+	auto& precipitation = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPRECIPITATION_OCCLUSION_MAP];
+	RE::BSGraphics::DepthStencilData precipitationCopy = precipitation;
+
+	precipitation.depthSRV = texSceneDepth->srv.get();
+	precipitation.texture = texSceneDepth->resource.get();
+	precipitation.views[0] = texSceneDepth->dsv.get();
+
+	static float& PrecipitationShaderCubeSize = (*(float*)REL::RelocationID(515451, 401590).address());
+	float originalPrecipitationShaderCubeSize = PrecipitationShaderCubeSize;
+
+	static RE::NiPoint3& PrecipitationShaderDirection = (*(RE::NiPoint3*)REL::RelocationID(515509, 401648).address());
+	RE::NiPoint3 originalParticleShaderDirection = PrecipitationShaderDirection;
+
+	// inOcclusion gates the geometry filter (GetPrecipitationOcclusionMapRenderPassesImpl)
+	// to the inclusive set (terrain + statics, worldBound.radius > 32) AND our slab
+	// exclusion.  Must be true during RenderMask just like the jittered path.
+	inOcclusion = true;
+	PrecipitationShaderCubeSize = occlusionDistance;
+
+	float originaLastCubeSize = precip->lastCubeSize;
+	precip->lastCubeSize = PrecipitationShaderCubeSize;
+
+	// THE difference from RenderOcclusion: straight down, no jitter disc.
+	const float3 PrecipitationShaderDirectionF = float3{ 0.0f, 0.0f, -1.0f };
+	PrecipitationShaderDirection = { PrecipitationShaderDirectionF.x, PrecipitationShaderDirectionF.y, PrecipitationShaderDirectionF.z };
+
+	static REL::Relocation<void(RE::Precipitation*, RE::NiPointer<RE::NiCamera>)> _computeProjection{ REL::RelocationID(25643, 26185) };
+	{
+		ZoneScopedN("Snow Scene Depth - Setup Projection");
+		_computeProjection(precip, precip->occlusionData.camera);
+		precip->SetupMask();
+	}
+
+	BSParticleShaderRainEmitter* rain = new BSParticleShaderRainEmitter;
+	{
+		ZoneScopedN("Snow Scene Depth - Render Height Map");
+		precip->RenderMask((RE::BSParticleShaderRainEmitter*)rain);
+	}
+	inOcclusion = false;
+
+	SceneDepthTransform = ((RE::BSParticleShaderRainEmitter*)rain)->occlusionProjection;
+
+	delete rain;
+
+	// Restore everything we touched.
+	PrecipitationShaderCubeSize = originalPrecipitationShaderCubeSize;
+	precip->lastCubeSize = originaLastCubeSize;
+	PrecipitationShaderDirection = originalParticleShaderDirection;
+	precipitation = precipitationCopy;
+
+	{
+		ZoneScopedN("Snow Scene Depth - Restore Projection");
+		_computeProjection(precip, precip->occlusionData.camera);
+	}
+
+	state->EndPerfEvent();
 }
 
 void Skylighting::Main_Precipitation_RenderOcclusion::thunk()

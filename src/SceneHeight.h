@@ -113,6 +113,13 @@ public:
 		float SnowMaskReady;
 		float _pad0;
 		float _pad1;
+
+		// Rows 2-5 — CLEAN scene-depth matrix (keystone).  Axis-aligned top-down
+		// projection captured by Skylighting::RenderSceneDepthClean (zero jitter).
+		// SnowMaskCS uses THIS to inverse-project our own texSceneDepth into world
+		// Z — NOT skylightingSettings.OcclusionViewProj, which is jittered off-nadir
+		// for Skylighting's TAA and was the source of the unstable reconstruction.
+		REX::W32::XMFLOAT4X4 SceneDepthViewProj;
 	};
 	static_assert(sizeof(PerFrame) % 16 == 0);
 

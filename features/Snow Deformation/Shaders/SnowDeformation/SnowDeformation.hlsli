@@ -1,24 +1,30 @@
-// Snow deformation grid math helpers.
-// Converts absolute world XY to a toroidal grid UV suitable for sampling
-// texSnowDeform / texSnowRidge with a WRAP address-mode sampler.
+// Snow deformation grid math.
+// Converts an ABSOLUTE world XY to the deform-field UV, replicating GrassCollision's
+// camera-centered toroidal mapping EXACTLY (same PosOffset + ArrayOrigin, computed
+// CPU-side from the same eyePos). Because the grids are identical, the deform CS reads
+// GrassCollisionTex[tc] and writes our field[tc] 1:1, and this UV resolves to the same
+// texel the CS wrote. Sample with a WRAP address-mode sampler.
 //
-// Requires SharedData.hlsli to be included first (provides snowDeformationSettings).
+// Requires SharedData.hlsli first (provides snowDeformationSettings).
 
 #ifndef __SNOW_DEFORMATION_HLSLI__
 #define __SNOW_DEFORMATION_HLSLI__
 
 namespace SnowDeformGrid
 {
-	static const uint GRID_DIM = 512;
+	static const uint  GRID_DIM   = 512;
+	static const float WORLD_SIZE = 4096.0;
 
-	// Convert absolute world XY to grid UV for sampling with WRAP address mode.
-	// Formula: UV = ((worldXY - GridWorldOrigin) / GridCellSize + float2(ArrayOriginX, ArrayOriginY)) / GRID_DIM
+	// worldXY (absolute) -> field UV. PosOffset = cellOrigin - eyePos (camera-space);
+	// ArrayOrigin is the toroidal wrap. Matches GrassCollision::GetCollision: the WRAP
+	// sampler applies the (cell + ArrayOrigin) % DIM toroidal fold, and the half-texel
+	// centering falls out of hardware bilinear.
 	float2 WorldToGridUV(float2 worldXY)
 	{
 		SharedData::SnowDeformationSettings s = SharedData::snowDeformationSettings;
-		float2 localXY = (worldXY - float2(s.GridWorldOriginX, s.GridWorldOriginY)) / s.GridCellSize;
-		float2 arrayCoord = localXY + float2((float)s.ArrayOriginX, (float)s.ArrayOriginY);
-		return arrayCoord / (float)GRID_DIM;
+		float2 uv = (worldXY - float2(s.PosOffsetX, s.PosOffsetY)) / WORLD_SIZE + 0.5;
+		uv += float2((float)s.ArrayOriginX, (float)s.ArrayOriginY) / (float)GRID_DIM;
+		return uv;
 	}
 }
 

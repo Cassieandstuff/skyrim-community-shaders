@@ -357,7 +357,13 @@ void SceneHeight::RebaseToNewCell(int newCellX, int newCellY)
 	// this window and gracefully default to "allow snow".
 	snowMaskValid = false;
 
-	logger::info("[SceneHeight] cell change → ({}, {}), origin ({:.0f}, {:.0f}), refreshing water + snow masks",
+	// Ask Skylighting to re-render our CLEAN top-down depth for the new cell.
+	// Static geometry only changes on cell load, so one render per cell is enough.
+	// It fires at the tail of Skylighting::RenderOcclusion this/next frame, then
+	// SnowMaskCS inverse-projects it (using the captured axis-aligned matrix).
+	globals::features::skylighting.QueueSceneDepthRefresh();
+
+	logger::info("[SceneHeight] cell change → ({}, {}), origin ({:.0f}, {:.0f}), refreshing water + snow masks + scene depth",
 		newCellX, newCellY, worldOriginX, worldOriginY);
 }
 
@@ -499,7 +505,17 @@ void SceneHeight::DispatchSnowMaskCSIfNeeded()
 	if (!linearClampSampler)
 		return;
 
-	auto* skylightingSRV = globals::features::skylighting.GetSceneOcclusionSRV();
+	// Wait for the clean scene-depth render to actually fulfil the cell-change
+	// refresh before sampling it.  Without this, on first load (or the cell-change
+	// frame, depending on pass ordering) the CS could read a stale/uninitialized
+	// texSceneDepth and bake a wrong snow mask that persists until the next cell.
+	if (globals::features::skylighting.IsSceneDepthRefreshPending())
+		return;
+
+	// Bind our CLEAN scene-depth target (zero-jitter), not the borrowed jittered
+	// texOcclusion.  This is the keystone fix — the CS inverse-projects this with
+	// the matching axis-aligned SceneDepthViewProj from our cbuffer.
+	auto* skylightingSRV = globals::features::skylighting.GetSceneDepthSRV();
 	if (!skylightingSRV)
 		return;
 
@@ -802,15 +818,17 @@ float SceneHeight::SampleSceneHeightCPU(float worldX, float worldY) const
 void SceneHeight::DetectSceneHeightReadiness()
 {
 	const bool wasReady = sceneHeightReady;
+	// Gate on our CLEAN scene-depth target (texSceneDepth), not the jittered
+	// texOcclusion.  Skylighting owns both; we consume the clean one.
 	sceneHeightReady = globals::features::skylighting.loaded &&
-	                   globals::features::skylighting.GetSceneOcclusionSRV() != nullptr;
+	                   globals::features::skylighting.GetSceneDepthSRV() != nullptr;
 
 	if (sceneHeightReady != wasReady) {
 		if (sceneHeightReady) {
-			logger::info("[SceneHeight] scene height broker active — Skylighting texOcclusion bound at t{}",
+			logger::info("[SceneHeight] scene height broker active — clean scene-depth available at t{}",
 				kSceneOcclusionPSSlot);
 		} else {
-			logger::info("[SceneHeight] scene height broker inactive — Skylighting unloaded or texOcclusion missing");
+			logger::info("[SceneHeight] scene height broker inactive — Skylighting unloaded or scene-depth missing");
 		}
 	}
 }
@@ -829,6 +847,10 @@ SceneHeight::PerFrame SceneHeight::GetCommonBufferData() const
 	data.WaterMaskReady        = ready ? 1.0f : 0.0f;
 	data.SceneHeightReady      = sceneHeightReady ? 1.0f : 0.0f;
 	data.SnowMaskReady         = snowMaskValid ? 1.0f : 0.0f;
+
+	// Clean axis-aligned top-down matrix from Skylighting's RenderSceneDepthClean.
+	// SnowMaskCS reads this to inverse-project our own texSceneDepth → world Z.
+	data.SceneDepthViewProj = globals::features::skylighting.GetSceneDepthTransform();
 	return data;
 }
 

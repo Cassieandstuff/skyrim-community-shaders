@@ -94,9 +94,40 @@ public:
 		return occlusionDistance;
 	}
 
+	// =========================================================================
+	// Clean scene-depth publication API (keystone for SceneHeight / snow)
+	//   `texOcclusion` above is JITTERED off-nadir for Skylighting's own TAA, which
+	//   makes it useless as a heightfield source (the snow feature needs a stable,
+	//   axis-aligned top-down depth it can inverse-project debuggably).  So we run a
+	//   SECOND top-down render with a forced straight-down (zero-jitter) projection
+	//   into our own `texSceneDepth`, gated to once per cell change.  Consumers read
+	//   the SRV + the (axis-aligned) transform exactly like the occlusion getters.
+	//
+	//   Trigger a refresh via QueueSceneDepthRefresh() (SceneHeight calls this on
+	//   cell change).  The render fires at the tail of RenderOcclusion, where the
+	//   engine's precip-render machinery is already set up.
+	// =========================================================================
+	[[nodiscard]] ID3D11ShaderResourceView* GetSceneDepthSRV() const
+	{
+		return texSceneDepth ? texSceneDepth->srv.get() : nullptr;
+	}
+
+	[[nodiscard]] const REX::W32::XMFLOAT4X4& GetSceneDepthTransform() const
+	{
+		return SceneDepthTransform;
+	}
+
+	void QueueSceneDepthRefresh() { sceneDepthRefreshQueued = true; }
+
+	// True between a queued refresh and the render that fulfils it.  Consumers
+	// (SnowMaskCS dispatch) wait for this to clear so they never sample a stale or
+	// uninitialized texSceneDepth.
+	[[nodiscard]] bool IsSceneDepthRefreshPending() const { return sceneDepthRefreshQueued; }
+
 	winrt::com_ptr<ID3D11SamplerState> comparisonSampler = nullptr;
 
 	Texture2D* texOcclusion = nullptr;
+	Texture2D* texSceneDepth = nullptr;  // clean (zero-jitter) top-down depth for SceneHeight
 	Texture3D* texProbeArray = nullptr;
 	Texture3D* texAccumFramesArray = nullptr;
 
@@ -113,6 +144,10 @@ public:
 	float4 OcclusionDir;
 	uint frameCount = 0;
 
+	// Clean scene-depth render state (see GetSceneDepthSRV API above).
+	REX::W32::XMFLOAT4X4 SceneDepthTransform{};
+	bool                 sceneDepthRefreshQueued = false;
+
 	void ResetSkylighting();
 
 	std::chrono::time_point<std::chrono::system_clock> lastUpdateTimer = std::chrono::system_clock::now();
@@ -127,6 +162,13 @@ public:
 	};
 
 	void RenderOcclusion();
+
+	// Renders the loaded scene's top-down depth with a forced straight-down
+	// (zero-jitter) projection into `texSceneDepth`, capturing the axis-aligned
+	// matrix into `SceneDepthTransform`.  Self-contained mirror of the jittered
+	// "Skylighting Mask" block in RenderOcclusion — kept separate so the working
+	// occlusion render is untouched.  Called once per queued refresh.
+	void RenderSceneDepthClean();
 
 	struct Main_Precipitation_RenderOcclusion
 	{

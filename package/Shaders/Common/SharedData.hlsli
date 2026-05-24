@@ -393,6 +393,12 @@ namespace SharedData
 		float SnowMaskReady;
 		float _pad0;
 		float _pad1;
+
+		// Rows 2-5 — CLEAN axis-aligned top-down depth matrix (keystone).  Captured
+		// by Skylighting::RenderSceneDepthClean (zero jitter).  SnowMaskCS uses this
+		// to inverse-project SceneHeight's own clean depth target into world Z,
+		// instead of skylightingSettings.OcclusionViewProj (which is jittered).
+		row_major float4x4 SceneDepthViewProj;
 	};
 
 	struct SnowDeformationSettings
@@ -404,8 +410,8 @@ namespace SharedData
 		float RcpGridCellSize;
 
 		// Row 1
-		float GridWorldOriginX;
-		float GridWorldOriginY;
+		float PosOffsetX;  // cellOrigin - eyePos (camera-space); matches GrassCollision
+		float PosOffsetY;
 		int ArrayOriginX;
 		int ArrayOriginY;
 

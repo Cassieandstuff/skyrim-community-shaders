@@ -400,6 +400,12 @@ namespace globals
 	if (globals::features::meshInstancing.loaded)
 		stl::detour_vfunc<12, MeshInstancing::Hooks::ID3D11DeviceContext_DrawIndexed>(a_context);
 
+	// Snow deformation tessellation injection: chained on the same DrawIndexed vtable slot
+	// (stacks with MeshInstancing's; each thunk calls func()). On the flagged snow draw it
+	// swaps to patch topology + binds the hull/domain shaders, then restores.
+	if (globals::features::snowDeformation.loaded)
+		stl::detour_vfunc<12, SnowDeformation::Hooks::ID3D11DeviceContext_DrawIndexed>(a_context);
+
 	// VR stereo optimization hooks: installed only when stereo reprojection is enabled at startup.
 	// Changing stereoMode at runtime requires a restart; the UI communicates this to the user.
 	if (globals::game::isVR && globals::features::vr.stereoOpt.settings.stereoMode != VRStereoOptimizations::StereoMode::Off) {

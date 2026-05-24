@@ -82,7 +82,12 @@ float SampleSceneZ(float2 worldXY)
 	// projection is independent of input Z (M[0][2] = M[1][2] = 0).
 	float3 camRel = float3(worldXY, 0.0) - FrameBuffer::CameraPosAdjust[0].xyz;
 
-	float4 clipPos = mul(SharedData::skylightingSettings.OcclusionViewProj,
+	// KEYSTONE: use SceneHeight's OWN clean, axis-aligned top-down matrix
+	// (SceneDepthViewProj, captured by Skylighting::RenderSceneDepthClean with zero
+	// jitter), NOT skylightingSettings.OcclusionViewProj (jittered off-nadir for
+	// TAA).  SceneOcclusionTex (t1) is now bound to texSceneDepth, rendered with
+	// THIS matrix — so projection + sample + inverse all agree.
+	float4 clipPos = mul(SharedData::sceneHeightSettings.SceneDepthViewProj,
 		float4(camRel, 1.0));
 	float2 ndc = clipPos.xy / clipPos.w;
 	float2 uv  = ndc * 0.5 + 0.5;
@@ -93,12 +98,23 @@ float SampleSceneZ(float2 worldXY)
 
 	float ndcZ = SceneOcclusionTex.SampleLevel(LinearClampSampler, uv, 0);
 
-	// Full inverse-projection including the X/Y dependence of the depth.
-	float4x4 M = SharedData::skylightingSettings.OcclusionViewProj;
+	// Full inverse-projection.  With the clean axis-aligned matrix _m20/_m21 are
+	// ~0 so this reduces to (ndcZ - _m23)/_m22, but keeping the full form is robust
+	// if the captured projection has any residual off-axis terms.
+	float4x4 M = SharedData::sceneHeightSettings.SceneDepthViewProj;
 	if (abs(M._m22) < 1e-6)
 		return -1.0e10;
 
 	float zCamRel = (ndcZ - M._m20 * camRel.x - M._m21 * camRel.y - M._m23) / M._m22;
+
+	// Far-plane guard: texels with no occluder reconstruct to the projection's far
+	// plane — an extreme low value (~-20000 camera-relative observed in the log).
+	// Reject anything implausibly far below the camera so the consumer sees a clean
+	// sentinel, not garbage.  Real terrain that deep is supplied by the LAND
+	// backbone instead (this only gates the static contribution), so the threshold
+	// is safe to keep generous.
+	if (zCamRel < -8000.0)
+		return -1.0e10;
 
 	// Camera-relative → absolute world Z.  CPU-side SampleSceneHeightCPU
 	// expects absolute world Z values (slab vertex math uses
