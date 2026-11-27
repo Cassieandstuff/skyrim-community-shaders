@@ -424,8 +424,8 @@ namespace SharedData
 		// Row 3
 		float TessellationScale;
 		float TessellationFalloff;
-		float SnowAltitudeMin;
-		float SnowSlopeFactor;
+		float ValidMarginX;  // camera scroll delta (cells) for the toroidal wrap-reset
+		float ValidMarginY;
 
 		// Row 4
 		float DeltaTime;

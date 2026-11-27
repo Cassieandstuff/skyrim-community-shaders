@@ -1,25 +1,31 @@
 // =============================================================================
-// SnowDeformCS — builds the snow contact field from GrassCollision's actor-contact
-// heightfield. One thread per grid cell (8x8 groups, 64x64 dispatch for 512x512).
+// SnowDeformCS — the persistent snow deformation mask, settled from GrassCollision's
+// actor-contact heightfield. One thread per grid cell (8x8 groups, 64x64 dispatch for
+// 512x512). This is the single mask the goal calls for: it tracks where collisions have
+// been, so the snow keeps trails and footprints.
 //
-// DE-CONFOUND PASS: TRANSIENT. Each texel = the CURRENT-frame contact only (no
-// accumulation / settling across frames). This removes the toroidal wrap-stale smear so
-// we can confirm field + displacement + alignment in isolation. Persistence (accumulate
-// the lowest recent contact + slow refill) returns next, together with a wrap-reset that
-// clears texels scrolling onto new world cells.
+// Per texel:
+//   1. WRAP-RESET: if the texel just scrolled onto a NEW world cell (camera moved), drop
+//      the previous value so old dents don't smear onto fresh ground.
+//   2. Read the current GrassCollision contact (absolute world Z).
+//   3. PERSIST: keep the deepest (lowest) recent contact; refill upward over time so old
+//      footprints slowly fill back in.
 //
-// Field semantics: ABSOLUTE world contact Z (R32_FLOAT). Untouched texels = NO_CONTACT
-// (far above any surface => zero dent). Camera-centered toroidal grid identical to
-// GrassCollision, so texel tc here == GrassCollision texel tc.
+// Field semantics: ABSOLUTE world contact Z (R32_FLOAT). Untouched = NO_CONTACT (far above
+// any surface => zero dent). Camera-centered toroidal grid identical to GrassCollision, so
+// texel tc here == GrassCollision texel tc; the domain shader turns stored Z into a dent
+// against the snow mesh's baked surface (penetration depth = intensity).
 //
 // Bindings (SnowDeformation::DeformationPass):
+//   t3  = PrevDeformTex     (previous frame's mask, R32_FLOAT)
 //   t5  = GrassCollisionTex (R16G16B16A16_UNORM, packed [0,1])
 //   u0  = CurrDeformTex     (R32_FLOAT)
-//   b12 = FrameBuffer (CameraPosAdjust). (t3 PrevDeformTex bound but unused while transient.)
+//   b5/b6/b12 = SharedData / FeatureData (snowDeformationSettings) / FrameBuffer
 // =============================================================================
 
 #include "Common/SharedData.hlsli"
 
+Texture2D<float>  PrevDeformTex     : register(t3);
 Texture2D<float4> GrassCollisionTex : register(t5);
 RWTexture2D<float> CurrDeformTex     : register(u0);
 
@@ -35,13 +41,31 @@ void main(uint3 DTid : SV_DispatchThreadID)
 	if (any(tc >= GRID_DIM_CS))
 		return;
 
-	// Current contact (absolute world Z). packed.x ~0 => no contact (high); ->1 => ground.
-	float contactZ = NO_CONTACT;
+	SharedData::SnowDeformationSettings s = SharedData::snowDeformationSettings;
+
+	// ---- 1. Wrap-reset newly-exposed texels (camera scrolled this many cells) ----
+	int marginX = (int)s.ValidMarginX;
+	int marginY = (int)s.ValidMarginY;
+	int dim     = (int)GRID_DIM_CS;
+	int localX  = ((int)tc.x - (s.ArrayOriginX % dim) + dim) % dim;
+	int localY  = ((int)tc.y - (s.ArrayOriginY % dim) + dim) % dim;
+	bool isNew = false;
+	if (marginX < 0 && localX >= dim + marginX) isNew = true;  // moved +X: new band at high localX
+	if (marginX > 0 && localX <  marginX)       isNew = true;  // moved -X: new band at low localX
+	if (marginY < 0 && localY >= dim + marginY) isNew = true;
+	if (marginY > 0 && localY <  marginY)       isNew = true;
+
+	float prev = isNew ? NO_CONTACT : PrevDeformTex[tc];
+
+	// ---- 2. Current contact (absolute world Z) ----
+	float fresh = NO_CONTACT;
 	float packed = GrassCollisionTex[tc].x;
 	if (packed > 0.01) {
 		float camRelZ = lerp(ZRANGE_X, ZRANGE_Y, packed);
-		contactZ = camRelZ + FrameBuffer::CameraPosAdjust[0].z;
+		fresh = camRelZ + FrameBuffer::CameraPosAdjust[0].z;
 	}
 
-	CurrDeformTex[tc] = contactZ;  // transient: no accumulation
+	// ---- 3. Persist: deepest recent contact, refilling upward over time ----
+	float refilled = min(NO_CONTACT, prev + s.SettlingRate * s.DeltaTime * max(s.SnowLayerDepth, 1.0));
+	CurrDeformTex[tc] = min(fresh, refilled);
 }

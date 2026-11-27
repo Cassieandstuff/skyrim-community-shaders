@@ -97,8 +97,8 @@ public:
 		// Row 3
 		float TessellationScale   = 0.0625f;
 		float TessellationFalloff = 500.0f;
-		float SnowAltitudeMin     = -8192.0f;
-		float SnowSlopeFactor     = 0.0f;
+		float ValidMarginX        = 0.0f;  // camera scroll delta (cells) for the toroidal wrap-reset
+		float ValidMarginY        = 0.0f;
 
 		// Row 4
 		float    DeltaTime             = 0.0f;
@@ -146,6 +146,9 @@ public:
 	// round(eyePos/8)) so the two grids coincide. PosOffset = cellOrigin - eyePos.
 	float    posOffsetX = 0.0f, posOffsetY = 0.0f;
 	int32_t  arrayOriginX = 0, arrayOriginY = 0;
+	int32_t  prevCellIDX = 0, prevCellIDY = 0;    // last frame's camera cell (wrap-reset delta source)
+	int32_t  validMarginX = 0, validMarginY = 0;  // prevCellID - cellID this frame (cells the window scrolled)
+	bool     gridInitialized = false;
 
 	// Serialises access to anchoredCells (ProcessEvent = main thread; the
 	// IsRegisteredSnowSlab stub may be queried from the render thread → mutable).

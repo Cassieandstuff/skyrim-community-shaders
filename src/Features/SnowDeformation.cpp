@@ -750,6 +750,8 @@ SnowDeformation::CommonBufferData SnowDeformation::GetCommonBufferData()
 	d.PosOffsetY       = posOffsetY;
 	d.ArrayOriginX     = arrayOriginX;
 	d.ArrayOriginY     = arrayOriginY;
+	d.ValidMarginX     = static_cast<float>(validMarginX);
+	d.ValidMarginY     = static_cast<float>(validMarginY);
 
 	// Deform sim.
 	d.SettlingRate = settings.SettlingRate;
@@ -934,6 +936,15 @@ void SnowDeformation::Prepass()
 	const auto eyePos  = Util::GetEyePosition(0);
 	const int  cellIDX = static_cast<int>(std::round(eyePos.x / GRID_CELL_SIZE));
 	const int  cellIDY = static_cast<int>(std::round(eyePos.y / GRID_CELL_SIZE));
+
+	// Cells the camera-centered window scrolled since last frame — the CS uses this to
+	// reset newly-exposed texels so persisted dents don't smear onto fresh cells. Zero
+	// on the first frame.
+	validMarginX = gridInitialized ? (prevCellIDX - cellIDX) : 0;
+	validMarginY = gridInitialized ? (prevCellIDY - cellIDY) : 0;
+	prevCellIDX = cellIDX;
+	prevCellIDY = cellIDY;
+	gridInitialized = true;
 
 	arrayOriginX = ((cellIDX - GRID_DIM / 2) % GRID_DIM + GRID_DIM) % GRID_DIM;
 	arrayOriginY = ((cellIDY - GRID_DIM / 2) % GRID_DIM + GRID_DIM) % GRID_DIM;

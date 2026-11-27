@@ -9,16 +9,14 @@
 // forces world-space rendering), so the DS can sample the deform field by world XY and
 // reproject with CameraViewProj[0].
 //
-// DE-CONFOUND PASS:
-//  * HS tessellation is UNIFORM within a view-depth radius (clip-w based, crack-free) —
-//    not adaptive. This guarantees dense near-camera geometry and removes the
-//    coarse-corner-detection and flickering-factor variables.
-//  * DS displacement reads the (now transient) deform field, window-gated so it never
-//    aliases beyond the camera-centered window. PreviousWorldPosition is displaced too so
+// Deformation (the goal):
+//  * HS tessellates WHERE the persistent mask shows a collision dent (adaptive, crack-free
+//    via shared corner+midpoint sampling) — dense geometry only appears at footprints/trails.
+//  * DS displaces by the dent = how far the collision sank into the snow (intensity),
+//    window-gated to the camera-centered field. PreviousWorldPosition is displaced too so
 //    motion vectors stay correct (static snow -> zero motion -> no TAA/FG streaks).
-//  * DebugForceDeform = a hard +64u lift (no field) — an unmistakable on/off test of the
-//    inject -> displace -> reproject path, independent of the field and the WorldPosition
-//    space assumption.
+//  * DebugForceDeform = a hard +64u lift (no field) — an unmistakable on/off pipeline test,
+//    independent of the field and the WorldPosition-space assumption.
 // =============================================================================
 
 #include "Common/FrameBuffer.hlsli"
@@ -66,10 +64,9 @@ float SnowDentAt(float2 worldXY, float surfaceZ, float layerDepth)
 // =============================================================================
 #ifdef HULLSHADER
 
-float DepthFactor(float clipW, float radius, float maxFactor)
+float DentFactor(float dent, float gain, float maxFactor)
 {
-	// clip w == view-space depth (perspective). Near camera -> high factor.
-	return max(lerp(maxFactor, 1.0, saturate(clipW / radius)), 1.0);
+	return 1.0 + saturate(dent * gain) * (maxFactor - 1.0);
 }
 
 SnowPatchConstant PatchConstant(InputPatch<SnowVSOut, 3> patch, uint pid : SV_PrimitiveID)
@@ -77,18 +74,30 @@ SnowPatchConstant PatchConstant(InputPatch<SnowVSOut, 3> patch, uint pid : SV_Pr
 	SnowPatchConstant o;
 	SharedData::SnowDeformationSettings s = SharedData::snowDeformationSettings;
 	float maxFactor = clamp(s.TessellationScale * 64.0, 1.0, 64.0);
-	float radius    = max(s.TessellationFalloff, 1.0);
+	float gain      = 1.0 / max(s.SnowLayerDepth, 1.0);
 
-	// Per-control-point factor from view depth; edge factor = max of the edge's two shared
-	// endpoints, so adjacent patches agree on the shared edge (no T-junction cracks).
-	float f0 = DepthFactor(patch[0].Position.w, radius, maxFactor);
-	float f1 = DepthFactor(patch[1].Position.w, radius, maxFactor);
-	float f2 = DepthFactor(patch[2].Position.w, radius, maxFactor);
+	// Collision-driven (goal #1): tessellate where the mask shows a dent. Sample the dent at
+	// the 3 corners, the 3 edge midpoints, and the centre. Edge factor = max over its two
+	// corners + shared midpoint, so adjacent patches agree on the shared edge (crack-free)
+	// AND a contact crossing the edge is caught; the centre tap catches contacts inside a
+	// patch. SnowDentAt window-gates, so patches outside the deform window skip all samples
+	// and stay at factor 1.
+	float3 p0 = patch[0].WorldPosition.xyz, p1 = patch[1].WorldPosition.xyz, p2 = patch[2].WorldPosition.xyz;
+	float d0 = SnowDentAt(p0.xy, p0.z, s.SnowLayerDepth);
+	float d1 = SnowDentAt(p1.xy, p1.z, s.SnowLayerDepth);
+	float d2 = SnowDentAt(p2.xy, p2.z, s.SnowLayerDepth);
+	float3 m12 = 0.5 * (p1 + p2), m20 = 0.5 * (p2 + p0), m01 = 0.5 * (p0 + p1);
+	float dm12 = SnowDentAt(m12.xy, m12.z, s.SnowLayerDepth);
+	float dm20 = SnowDentAt(m20.xy, m20.z, s.SnowLayerDepth);
+	float dm01 = SnowDentAt(m01.xy, m01.z, s.SnowLayerDepth);
+	float3 cc = (p0 + p1 + p2) / 3.0;
+	float  dc = SnowDentAt(cc.xy, cc.z, s.SnowLayerDepth);
 
-	o.Edges[0]  = max(f1, f2);
-	o.Edges[1]  = max(f2, f0);
-	o.Edges[2]  = max(f0, f1);
-	o.Inside[0] = max(f0, max(f1, f2));
+	o.Edges[0]  = DentFactor(max(d1, max(dm12, d2)), gain, maxFactor);  // edge v1-v2 (opposite v0)
+	o.Edges[1]  = DentFactor(max(d2, max(dm20, d0)), gain, maxFactor);  // edge v2-v0 (opposite v1)
+	o.Edges[2]  = DentFactor(max(d0, max(dm01, d1)), gain, maxFactor);  // edge v0-v1 (opposite v2)
+	float dMax  = max(dc, max(dm12, max(dm20, max(dm01, max(d0, max(d1, d2))))));
+	o.Inside[0] = DentFactor(dMax, gain, maxFactor);
 	return o;
 }
 
